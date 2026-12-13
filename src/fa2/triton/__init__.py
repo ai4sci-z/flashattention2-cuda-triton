@@ -165,6 +165,9 @@ def forward(q, k, v, causal, scale):
     import os
     mode = os.getenv("FA2_TRITON_MODE", "exact")
     if mode == "fast":
+        if q.shape[2] == 1 and k.shape[2] == 1:
+            from .singleton import forward as singleton_forward
+            return singleton_forward(q, k, v)
         return fast_forward(q, k, v, causal, scale)
     if mode != "exact":
         raise ValueError("FA2_TRITON_MODE must be exact or fast")
@@ -176,6 +179,9 @@ def backward(q, k, v, o, lse, do, causal, scale):
     # Saved state identifies the actual forward path, even if the environment
     # variable is changed between forward and backward. Exact forward returns
     # denominator as its third saved tensor and maximum as its second.
+    if lse.dtype == torch.float32 and lse.numel() == 0:
+        from .singleton import backward as singleton_backward
+        return singleton_backward(q, k, v, do)
     if lse.dtype == torch.float64:
         from .exact import backward as exact_backward
         return exact_backward(q, k, v, o, lse, do, causal, scale)

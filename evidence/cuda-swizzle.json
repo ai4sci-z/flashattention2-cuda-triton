@@ -1,0 +1,55 @@
+{
+  "metadata": {
+    "gpu": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "torch": "2.13.0+cu130",
+    "shape": [
+      1,
+      32,
+      4096,
+      128
+    ],
+    "causal": true,
+    "seed": 9421,
+    "scale": 0.08838834764831845,
+    "device_capability": [
+      12,
+      0
+    ],
+    "warmup_calls": 6,
+    "profiled_public_wrapper_calls": 1,
+    "dtype": "fp16",
+    "profiler": "Nsight Compute",
+    "clock_control": "none",
+    "cache_control": "none",
+    "scope": "first matched forward kernel (Pass 1)"
+  },
+  "swizzled": {
+    "l1tex__data_bank_conflicts_pipe_lsu_mem_shared.sum": 331766.0,
+    "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum": 328689.0,
+    "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ldgsts.sum": 0.0,
+    "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum": 0.0,
+    "l1tex__data_pipe_lsu_wavefronts_mem_shared.sum": 80864675.0,
+    "l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum": 68748273.0,
+    "l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ldgsts.sum": 0.0,
+    "sm__sass_l1tex_data_bank_conflicts_pipe_lsu_mem_shared_op_ldgsts.sum": 0.0,
+    "sm__sass_l1tex_data_bank_conflicts_pipe_lsu_mem_shared_op_ldsm.sum": 0.0,
+    "sm__sass_l1tex_data_bank_conflicts_pipe_lsu_mem_shared_op_stsm.sum": 0.0
+  },
+  "row_major": {
+    "l1tex__data_bank_conflicts_pipe_lsu_mem_shared.sum": 479440937.0,
+    "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum": 479440959.0,
+    "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ldgsts.sum": 0.0,
+    "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum": 0.0,
+    "l1tex__data_pipe_lsu_wavefronts_mem_shared.sum": 559965871.0,
+    "l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum": 547860543.0,
+    "l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ldgsts.sum": 0.0,
+    "sm__sass_l1tex_data_bank_conflicts_pipe_lsu_mem_shared_op_ldgsts.sum": 0.0,
+    "sm__sass_l1tex_data_bank_conflicts_pipe_lsu_mem_shared_op_ldsm.sum": 478937088.0,
+    "sm__sass_l1tex_data_bank_conflicts_pipe_lsu_mem_shared_op_stsm.sum": 0.0
+  },
+  "comparison": {
+    "ldsm_conflicts_swizzled": 0.0,
+    "ldsm_conflicts_row_major": 478937088.0,
+    "aggregate_conflicts_reduction": 0.9993080148681588
+  }
+}

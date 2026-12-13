@@ -4,11 +4,26 @@
 // All intermediates are row-sized or block-local; there is no N-by-N allocation.
 namespace exact_attention {
 
-__device__ double score(const half_t* q, const half_t* k, int d, double scale) {
+// Match PyTorch FP64 -> FP32 -> FP16 storage conversion. Internal arithmetic
+// remains FP64; this final double rounding is part of reference compatibility.
+__device__ __forceinline__ half_t reference_half(double value) {
+    return __float2half_rn(__double2float_rn(value));
+}
+
+
+// Finite FP16 products fit exactly in FP32 (at most 22 significant bits).
+// Explicit rounded FP32 multiply prevents promotion back to slow FP64 multiply.
+__device__ __forceinline__ double half_product(half_t a, half_t b) {
+    return (double)__fmul_rn(__half2float(a), __half2float(b));
+}
+
+
+__device__ __forceinline__ double score(const half_t* q, const half_t* k, int d, double scale) {
     if (scale == 0.0) return 0.0;
     double value = 0.0;
+    #pragma unroll 8
     for (int x = 0; x < d; ++x)
-        value = fma((double)__half2float(q[x]), (double)__half2float(k[x]), value);
+        value += half_product(q[x], k[x]);
     return value * scale;
 }
 
@@ -63,7 +78,7 @@ __global__ void forward_kernel(const half_t* q, const half_t* k, const half_t* v
         __syncthreads();
     }
     for (int x = lane, ix = 0; x < D; x += 128, ++ix)
-        output[(head * nq + row) * D + x] = __double2half(accum[ix] / running_sum);
+        output[(head * nq + row) * D + x] = reference_half(accum[ix] / running_sum);
     if constexpr (Training) {
         if (!lane) {
             maximum[head * nq + row] = running_max;
@@ -91,7 +106,7 @@ __global__ void delta_kernel(const half_t* q, const half_t* k, const half_t* v,
         const double p = exp(score(qi, k + key * D, D, scale) - m) / den;
         double dp = 0.0;
         for (int x = 0; x < D; ++x)
-            dp = fma((double)__half2float(gi[x]), (double)__half2float(v[key * D + x]), dp);
+            dp += half_product(gi[x], v[key * D + x]);
         value = fma(p, dp, value);
     }
     __shared__ double values[128];
@@ -102,6 +117,61 @@ __global__ void delta_kernel(const half_t* q, const half_t* k, const half_t* v,
         __syncthreads();
     }
     if (!lane) delta[head * nq + row] = values[0];
+}
+
+
+// Combine delta and dQ without materializing attention probabilities.  FP16
+// scalar products are exact FP32; nonlinear and weighted arithmetic stay FP64.
+template<int D>
+__global__ void fused_query_kernel(const half_t* q, const half_t* k, const half_t* v,
+                                  const half_t* grad, const double* maximum,
+                                  const double* denominator, double* delta, half_t* dq,
+                                  int h, int hk, int nq, int nk, bool causal, double scale) {
+    const int row = blockIdx.x, head = blockIdx.y, lane = threadIdx.x;
+    const int kh = head / h * hk + (head % h) / (h / hk);
+    const half_t* qi = q + (head * nq + row) * D;
+    const half_t* gi = grad + (head * nq + row) * D;
+    k += kh * nk * D; v += kh * nk * D;
+    const double m = maximum[head * nq + row], den = denominator[head * nq + row];
+    const int end = causal ? min(nk, row + 1) : nk;
+    __shared__ double probs[128], products[128], values[128];
+    double first[D / 128 + (D % 128 != 0)] = {};
+    double second[D / 128 + (D % 128 != 0)] = {};
+    double dlocal = 0.0;
+    for (int base = 0; base < end; base += 128) {
+        const int key = base + lane;
+        double p = 0.0, dp = 0.0;
+        if (key < end) {
+            p = exp(score(qi, k + key * D, D, scale) - m) / den;
+            #pragma unroll 8
+            for (int x = 0; x < D; ++x)
+                dp += half_product(gi[x], v[key * D + x]);
+            dlocal = fma(p, dp, dlocal);
+        }
+        probs[lane] = p; products[lane] = p * dp;
+        __syncthreads();
+        for (int x = lane, ix = 0; x < D; x += 128, ++ix) {
+            for (int j = 0; j < min(128, end - base); ++j) {
+                const double kval = (double)__half2float(k[(base+j)*D+x]);
+                first[ix] = fma(products[j], kval, first[ix]);
+                second[ix] = fma(probs[j], kval, second[ix]);
+            }
+        }
+        __syncthreads();
+    }
+    values[lane] = dlocal;
+    __syncthreads();
+    for (int stride=64; stride; stride >>= 1) {
+        if (lane < stride) values[lane] += values[lane+stride];
+        __syncthreads();
+    }
+    const double del = values[0];
+    if (!lane) delta[head*nq+row] = del;
+    for (int x=lane,ix=0; x<D; x+=128,++ix) {
+        const double value = (end == 1 || scale == 0.0) ? 0.0 :
+                             (first[ix] - del * second[ix]) * scale;
+        dq[(head*nq+row)*D+x] = reference_half(value);
+    }
 }
 
 template<int D, bool Query>
@@ -133,8 +203,9 @@ __global__ void backward_kernel(const half_t* q, const half_t* k, const half_t* 
                 const double p = exp(score(qi, kj, D, scale) - maximum[qh * nq + row])
                                / denominator[qh * nq + row];
                 double dp = 0.0;
-                for (int x = 0; x < D; ++x)
-                    dp = fma((double)__half2float(gi[x]), (double)__half2float(vj[x]), dp);
+                #pragma unroll 8
+            for (int x = 0; x < D; ++x)
+                    dp += half_product(gi[x], vj[x]);
                 probs[lane] = p;
                 dscores[lane] = scale == 0.0 ? 0.0 : p * (dp - delta[qh * nq + row]) * scale;
             } else { probs[lane] = 0.0; dscores[lane] = 0.0; }
@@ -156,10 +227,10 @@ __global__ void backward_kernel(const half_t* q, const half_t* k, const half_t* 
     const int limit = Query ? nq : nk;
     for (int x = lane, ix = 0; x < D; x += 128, ++ix) {
         const int idx = (head * limit + fixed) * D + x;
-        if constexpr (Query) dq[idx] = __double2half(first[ix]);
+        if constexpr (Query) dq[idx] = reference_half(first[ix]);
         else {
-            dk[idx] = __double2half(first[ix]);
-            dv[idx] = __double2half(second[ix]);
+            dk[idx] = reference_half(first[ix]);
+            dv[idx] = reference_half(second[ix]);
         }
     }
 }
@@ -181,13 +252,9 @@ void launch_backward(const at::Tensor& q, const at::Tensor& k, const at::Tensor&
                      const at::Tensor& denominator, at::Tensor& delta,
                      at::Tensor& dq, at::Tensor& dk, at::Tensor& dv, bool causal, double scale) {
     const auto stream = c10::cuda::getCurrentCUDAStream();
-    delta_kernel<D><<<dim3(q.size(2),q.size(0)*q.size(1)),128,0,stream>>>(
+    fused_query_kernel<D><<<dim3(q.size(2),q.size(0)*q.size(1)),128,0,stream>>>(
         in(q),in(k),in(v),in(grad),maximum.data_ptr<double>(),denominator.data_ptr<double>(),
-        delta.data_ptr<double>(),q.size(1),k.size(1),q.size(2),k.size(2),causal,scale);
-    backward_kernel<D,true><<<dim3(q.size(2),q.size(0)*q.size(1)),128,0,stream>>>(
-        in(q),in(k),in(v),in(grad),maximum.data_ptr<double>(),denominator.data_ptr<double>(),
-        delta.data_ptr<double>(),out(dq),out(dk),out(dv),
-        q.size(1),k.size(1),q.size(2),k.size(2),causal,scale);
+        delta.data_ptr<double>(),out(dq),q.size(1),k.size(1),q.size(2),k.size(2),causal,scale);
     backward_kernel<D,false><<<dim3(k.size(2),k.size(0)*k.size(1)),128,0,stream>>>(
         in(q),in(k),in(v),in(grad),maximum.data_ptr<double>(),denominator.data_ptr<double>(),
         delta.data_ptr<double>(),out(dq),out(dk),out(dv),
